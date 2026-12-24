@@ -1,0 +1,21 @@
+name: MultiMode
+version: 1.1.0
+main: mm.MultiMode
+api-version: '1.18'
+commands:
+  mm: {}
+  bw: {}
+  sv: {}
+  lobby: {aliases: [spawn, hub]}
+  ah: {}
+  shop: {}
+  sell: {}
+  bal: {aliases: [balance]}
+  pay: {}
+  sethome: {}
+  home: {}
+  daily: {}
+  tpa: {}
+  tpaccept: {}
+permissions:
+  multimode.admin: {default: op}
