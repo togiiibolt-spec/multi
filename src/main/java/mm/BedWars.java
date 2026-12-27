@@ -101,7 +101,7 @@ public class BedWars implements Listener {
         if (running) { msg(p, "&cWait until the game ends."); return; }
         int t = Arrays.asList(TEAMS).indexOf(rest.toLowerCase());
         switch (what) {
-            case "shopbot" -> mm.spawnBot(Villager.class, p.getLocation(), "bwshop");
+            case "shopbot" -> mm.spawnBot(p.getLocation(), "bwshop", p.getName());
             case "wait" -> mm.data.set("bw.wait", loc(p.getLocation()));
             case "spawn" -> {
                 if (t < 0) { msg(p, "&cred, blue, green or yellow"); return; }
@@ -164,7 +164,7 @@ public class BedWars implements Listener {
             mm.data.set("bw.bed." + t, loc(foot.getLocation()));
             addGen("iron", spawn.clone().add(dx * 4, 0, dz * 4));
             addGen("gold", spawn.clone().add(dx * 4, 0, dz * 4));
-            mm.spawnBot(Villager.class, spawn.clone().add(dz * 4, 0, dx * 4), "bwshop");
+            mm.spawnBot(spawn.clone().add(dz * 4, 0, dx * 4), "bwshop", "Steve");
         }
         for (int sx : new int[]{-1, 1})
             for (int sz : new int[]{-1, 1}) {
@@ -175,7 +175,7 @@ public class BedWars implements Listener {
         addGen("emerald", new Location(w, -3.5, 71, 0.5));
         addGen("emerald", new Location(w, 4.5, 71, 0.5));
         w.setSpawnLocation(0, 101, 0);
-        mm.spawnBot(Villager.class, botAt, "bwjoin");
+        mm.spawnBot(botAt, "bwjoin", p.getName());
         mm.save();
         msg(p, "&aBedWars world '" + name + "' and join bot created.");
     }
@@ -365,6 +365,24 @@ public class BedWars implements Listener {
     }
 
     void shutdown() { end(); }
+
+    /** Extra scoreboard lines while waiting or playing. */
+    List<String> board(Player p) {
+        if (!players.contains(p.getUniqueId())) return null;
+        List<String> l = new ArrayList<>();
+        if (!running) {
+            l.add("&7Waiting: &f" + players.size() + "/16");
+            l.add(countdown < 0 ? "&7Need 2 players" : "&7Starts in: &a" + countdown);
+            return l;
+        }
+        for (int t = 0; t < 4; t++) {
+            if (!team.containsValue(t)) continue;
+            int team_ = t;
+            long alive = team.entrySet().stream().filter(x -> x.getValue() == team_ && !out.contains(x.getKey())).count();
+            l.add(CHAT[t] + TEAMS[t] + " &7" + (bedAlive[t] ? "bed \u2714" : alive > 0 ? String.valueOf(alive) + " left" : "\u2718"));
+        }
+        return l;
+    }
 
     // ---------- events ----------
     private boolean playing(Player p) { return running && team.containsKey(p.getUniqueId()) && !out.contains(p.getUniqueId()); }
