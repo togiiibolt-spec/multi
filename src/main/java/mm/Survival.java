@@ -17,7 +17,9 @@ public class Survival implements Listener {
     final Shop shop;
     private final Map<UUID, UUID> tpa = new HashMap<>();
     private final Set<UUID> diedInSurvival = new HashSet<>();
-    private boolean open;
+    private final Map<UUID, Long> rtpAt = new HashMap<>();
+    private final Map<UUID, Location> back = new HashMap<>();
+    final Crates crates;
 
     Survival(MultiMode mm) {
         this.mm = mm;
@@ -35,7 +37,13 @@ public class Survival implements Listener {
                     "GOLD_INGOT", 14, "DIAMOND", 80, "EMERALD", 40).forEach((k, v) -> mm.data.set("sv.sell." + k, v));
             mm.save();
         }
-        Bukkit.getScheduler().runTaskTimer(mm, this::animate, 30, 30);
+        crates = new Crates(mm, this);
+        if (!mm.data.getBoolean("sv.keyshop")) {
+            for (String st : crates.ids()) if (shop.entries.size() < 54) shop.entries.add(new Shop.Entry(crates.key(st, 1), "coins", 500));
+            mm.data.set("sv.keyshop", true);
+            shop.store();
+        }
+        if (world() != null) makeLobby(mm.data.getString("sv.world"));
     }
 
     private World world() {
@@ -43,15 +51,75 @@ public class Survival implements Listener {
         return n == null ? null : Bukkit.getWorld(n);
     }
 
-    private boolean in(Player p) { return p.getWorld().equals(world()); }
+    private World lobbyWorld() {
+        String n = mm.data.getString("sv.lobbyworld");
+        return n == null ? null : Bukkit.getWorld(n);
+    }
+
+    private boolean isSv(World w) { return w.equals(world()) || w.equals(lobbyWorld()); }
+    boolean in(Player p) { return isSv(p.getWorld()); }
+    boolean inLobby(Player p) { return p.getWorld().equals(lobbyWorld()); }
+    private Location lobbySpawn() { return new Location(lobbyWorld(), 0.5, 101, 0.5, 0, 0); }
+
+    /** A separate floating lobby that shares the survival inventory. */
+    private void makeLobby(String name) {
+        String n = mm.data.getString("sv.lobbyworld", name + "_lobby");
+        World w = MultiMode.voidWorld(n);
+        mm.data.set("sv.lobbyworld", n);
+        if (!mm.data.getBoolean("sv.lobbybuilt")) {
+            for (int x = -10; x <= 10; x++)
+                for (int z = -10; z <= 10; z++) {
+                    double r = Math.sqrt(x * x + z * z);
+                    if (r > 10.3) continue;
+                    w.getBlockAt(x, 100, z).setType(r > 9 ? Material.SEA_LANTERN : r > 3 ? Material.STONE_BRICKS : Material.POLISHED_ANDESITE, false);
+                }
+            w.setSpawnLocation(0, 101, 0);
+            mm.spawnBot(new Location(w, 0.5, 101, 6.5, 180, 0), "rtp", "Steve");
+            mm.data.set("sv.lobbybuilt", true);
+        }
+        mm.save();
+    }
 
     long money(UUID id) { return mm.data.getLong("money." + id); }
     private void money(UUID id, long add) { mm.data.set("money." + id, money(id) + add); mm.save(); }
 
     void enter(Player p) {
-        if (world() == null || mm.pvp.busy(p)) return;
-        Location last = loc(mm.data.getString("sv.last." + p.getUniqueId()));
-        p.teleport(last != null && last.getWorld().equals(world()) ? last : world().getSpawnLocation());
+        if (lobbyWorld() == null) { msg(p, "&cSurvival isn't set up yet."); return; }
+        if (mm.pvp.busy(p)) return;
+        mm.bw.leave(p, false);
+        p.teleport(lobbySpawn());
+        rtpMenu(p);
+    }
+
+    void rtpMenu(Player p) {
+        if (!in(p)) return;
+        new Menu("Survival", 3)
+                .set(11, item(Material.ENDER_PEARL, "&b&lRANDOM TELEPORT", "&7Jump into the survival world"), e -> { p.closeInventory(); rtp(p); })
+                .set(13, item(Material.EMERALD, "&a&lShop", "&7Buy items and crate keys"), e -> shop.open(p, this::buy))
+                .set(15, item(Material.CHEST, "&6&lAuction House"), e -> auctions(p, 0))
+                .open(p);
+    }
+
+    private void rtp(Player p) {
+        if (!in(p) || world() == null) { msg(p, "&cGo to survival first."); return; }
+        long wait = rtpAt.getOrDefault(p.getUniqueId(), 0L) + 30_000 - System.currentTimeMillis();
+        if (wait > 0) { msg(p, "&cWait " + (wait / 1000 + 1) + "s."); return; }
+        Random r = new Random();
+        double half = Math.min(3000, world().getWorldBorder().getSize() / 2 - 16);
+        Location c = world().getSpawnLocation();
+        for (int i = 0; i < 20; i++) {
+            int x = c.getBlockX() + (int) ((r.nextDouble() * 2 - 1) * half), z = c.getBlockZ() + (int) ((r.nextDouble() * 2 - 1) * half);
+            org.bukkit.block.Block b = world().getHighestBlockAt(x, z);
+            if (!b.getType().isSolid() || b.getType().name().contains("LEAVES") || b.getType() == Material.MAGMA_BLOCK
+                    || b.getType() == Material.CACTUS) continue;
+            if (b.getRelative(0, 1, 0).isLiquid() || b.getRelative(0, 2, 0).getType().isSolid()) continue;
+            rtpAt.put(p.getUniqueId(), System.currentTimeMillis());
+            p.setFallDistance(0);
+            p.teleport(b.getLocation().add(0.5, 1, 0.5));
+            msg(p, "&aTeleported to &f" + x + ", " + z);
+            return;
+        }
+        msg(p, "&cNo safe spot found, try again.");
     }
 
     // ---------- separate survival inventory ----------
@@ -59,7 +127,8 @@ public class Survival implements Listener {
 
     @EventHandler public void changedWorld(PlayerChangedWorldEvent e) {
         Player p = e.getPlayer();
-        if (e.getFrom().equals(world())) {
+        boolean from = isSv(e.getFrom()), to = in(p);
+        if (from && !to) {
             p.closeInventory();
             YamlConfiguration y = new YamlConfiguration();
             y.set("stored", true);
@@ -74,7 +143,7 @@ public class Survival implements Listener {
             p.setExp(0);
             heal(p);
             p.setGameMode(GameMode.ADVENTURE);
-        } else if (in(p)) {
+        } else if (!from && to) {
             p.getInventory().clear();
             heal(p);
             p.setGameMode(GameMode.SURVIVAL);
@@ -88,26 +157,40 @@ public class Survival implements Listener {
                 y.set("stored", false);
                 mm.saveYaml(y, file(p));
             }
-        } else return;
+        } else {
+            if (to) p.setGameMode(inLobby(p) ? GameMode.ADVENTURE : GameMode.SURVIVAL);
+            return;
+        }
+        if (to && inLobby(p)) p.setGameMode(GameMode.ADVENTURE);
         p.saveData();
     }
 
-    @EventHandler(ignoreCancelled = true, priority = EventPriority.MONITOR) public void teleport(PlayerTeleportEvent e) {
-        if (e.getTo() != null && e.getFrom().getWorld().equals(world()) && !e.getTo().getWorld().equals(world())) {
-            mm.data.set("sv.last." + e.getPlayer().getUniqueId(), loc(e.getFrom()));
-            mm.save();
-        }
-    }
-
-    @EventHandler public void death(PlayerDeathEvent e) { if (in(e.getEntity())) diedInSurvival.add(e.getEntity().getUniqueId()); }
+    @EventHandler public void death(PlayerDeathEvent e) { if (in(e.getEntity())) { diedInSurvival.add(e.getEntity().getUniqueId()); back.put(e.getEntity().getUniqueId(), e.getEntity().getLocation()); } }
 
     @EventHandler(priority = EventPriority.HIGH) public void respawn(PlayerRespawnEvent e) {
         if (!diedInSurvival.remove(e.getPlayer().getUniqueId()) || world() == null) return;
-        if (!e.getRespawnLocation().getWorld().equals(world())) e.setRespawnLocation(world().getSpawnLocation());
+        if (!e.getRespawnLocation().getWorld().equals(world()) && lobbyWorld() != null) e.setRespawnLocation(lobbySpawn());
     }
 
     @EventHandler public void portal(PlayerPortalEvent e) {
-        if (e.getFrom().getWorld().equals(world())) e.setCancelled(true);
+        if (isSv(e.getFrom().getWorld())) e.setCancelled(true);
+    }
+
+    // ---------- lobby protection ----------
+    private boolean locked(Player p) {
+        return inLobby(p) && !(p.getGameMode() == GameMode.CREATIVE && p.hasPermission("multimode.admin"));
+    }
+    @EventHandler public void place(org.bukkit.event.block.BlockPlaceEvent e) { if (locked(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void breaking(org.bukkit.event.block.BlockBreakEvent e) { if (locked(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void bucket(PlayerBucketEmptyEvent e) { if (locked(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void hurt(org.bukkit.event.entity.EntityDamageEvent e) {
+        if (e.getEntity() instanceof Player p && inLobby(p)) e.setCancelled(true);
+    }
+    @EventHandler public void fall(PlayerMoveEvent e) {
+        if (e.getTo() != null && e.getTo().getY() < 80 && inLobby(e.getPlayer())) {
+            e.getPlayer().setFallDistance(0);
+            e.getPlayer().teleport(lobbySpawn());
+        }
     }
 
     // ---------- commands ----------
@@ -125,8 +208,27 @@ public class Survival implements Listener {
             msg(to, "Received " + n + " from " + p.getName());
             return;
         }
-        if (!in(p)) { msg(p, "&cThat only works in the survival world."); return; }
+        if (cmd.equals("stats")) { mm.pvp.profile(p); return; }
+        if (cmd.equals("top")) { top(p); return; }
+        if (cmd.equals("key")) { crates.command(p, "key", a); return; }
+        if (cmd.equals("slobby")) { enter(p); return; }
+        if (!in(p)) { msg(p, "&cThat only works in survival."); return; }
         switch (cmd) {
+            case "rtp" -> rtp(p);
+            case "craft" -> p.openWorkbench(null, true);
+            case "ec" -> p.openInventory(p.getEnderChest());
+            case "trash" -> p.openInventory(Bukkit.createInventory(null, 36, "Trash (items are deleted)"));
+            case "hat" -> {
+                var inv = p.getInventory();
+                ItemStack held = inv.getItemInMainHand(), hat = inv.getHelmet();
+                inv.setHelmet(held.getType().isAir() ? null : held);
+                inv.setItemInMainHand(hat);
+            }
+            case "back" -> {
+                Location l = back.remove(id);
+                if (l == null) msg(p, "&cNo death location.");
+                else p.teleport(l);
+            }
             case "shop" -> shop.open(p, this::buy);
             case "sell" -> {
                 if (a.length == 1 && a[0].equalsIgnoreCase("all")) sell(p, true);
@@ -137,7 +239,7 @@ public class Survival implements Listener {
                 if (a.length == 2 && a[0].equalsIgnoreCase("sell")) list(p, number(a[1]));
                 else auctions(p, 0);
             }
-            case "sethome" -> { mm.data.set("sv.home." + id, loc(p.getLocation())); mm.save(); msg(p, "Home set."); }
+            case "sethome" -> { if (inLobby(p)) { msg(p, "&cNot in the lobby."); return; } mm.data.set("sv.home." + id, loc(p.getLocation())); mm.save(); msg(p, "Home set."); }
             case "home" -> {
                 Location l = loc(mm.data.getString("sv.home." + id));
                 if (l == null || !l.getWorld().equals(world())) msg(p, "&cUse /sethome first.");
@@ -146,7 +248,13 @@ public class Survival implements Listener {
             case "daily" -> {
                 long left = mm.data.getLong("sv.daily." + id) + 86_400_000L - System.currentTimeMillis();
                 if (left > 0) msg(p, "Come back in " + (left / 3_600_000 + 1) + "h.");
-                else { mm.data.set("sv.daily." + id, System.currentTimeMillis()); money(id, 250); msg(p, "&a+250 coins"); }
+                else {
+                    mm.data.set("sv.daily." + id, System.currentTimeMillis());
+                    money(id, 250);
+                    List<String> all = crates.ids();
+                    if (!all.isEmpty()) give(p, crates.key(all.get(new Random().nextInt(all.size())), 1));
+                    msg(p, "&a+250 coins" + (all.isEmpty() ? "" : " and 1 crate key"));
+                }
             }
             case "tpa" -> {
                 Player to = a.length == 1 ? Bukkit.getPlayerExact(a[0]) : null;
@@ -171,7 +279,7 @@ public class Survival implements Listener {
     private void admin(Player p, String[] a) {
         if (!p.hasPermission("multimode.admin")) { msg(p, "&cNo permission."); return; }
         if (a.length < 2 || !a[0].equalsIgnoreCase("set")) {
-            msg(p, "/sv set <world> | set shulker <animated|static> | set economybot | set sellprice <coins> | set botname <name> | set econame <name>");
+            msg(p, "/sv set <world> | set shulker <crate> [static] | set economybot | set sellprice <coins> | set botname <name> | set econame <name>");
             return;
         }
         String what = a[1].toLowerCase(), rest = String.join(" ", Arrays.copyOfRange(a, 2, a.length));
@@ -187,27 +295,35 @@ public class Survival implements Listener {
             }
             case "economybot" -> {
                 if (!in(p)) { msg(p, "&cStand in the survival world."); return; }
-                mm.spawnBot(Villager.class, p.getLocation(), "eco");
+                mm.spawnBot(p.getLocation(), "eco", p.getName());
             }
             case "shulker" -> {
-                if (!in(p)) { msg(p, "&cStand in the survival world."); return; }
-                if (!rest.equalsIgnoreCase("animated") && !rest.equalsIgnoreCase("static")) { msg(p, "&canimated or static"); return; }
-                Shulker s = mm.spawnBot(Shulker.class, p.getLocation().getBlock().getLocation().add(0.5, 0, 0.5), "shulker");
-                if (rest.equalsIgnoreCase("animated")) s.addScoreboardTag("mm_animated");
+                if (!in(p)) { msg(p, "&cStand in survival or the survival lobby."); return; }
+                crates.create(p, a);
             }
             default -> {
                 if (world() != null) { msg(p, "&cA survival world already exists."); return; }
                 if (!mm.isLobby(p.getWorld())) { msg(p, "&cRun /mm setlobby first, then use this in the lobby."); return; }
-                if (mm.badWorldName(p, what)) return;
+                if (mm.badWorldName(p, what) || mm.badWorldName(p, what + "_lobby")) return;
                 Location at = p.getLocation();
                 msg(p, "Generating world, the server may pause...");
                 new WorldCreator(what).createWorld();
                 mm.data.set("sv.world", what);
-                mm.save();
-                mm.spawnBot(Villager.class, at, "svjoin");
+                makeLobby(what);
+                mm.spawnBot(at, "svjoin", p.getName());
                 msg(p, "&aSurvival world and lobby bot created.");
             }
         }
+    }
+
+    private void top(Player p) {
+        var sec = mm.data.getConfigurationSection("money");
+        msg(p, "&6&lRichest players");
+        if (sec == null) return;
+        List<String> ids = new ArrayList<>(sec.getKeys(false));
+        ids.sort((a, b) -> Long.compare(sec.getLong(b), sec.getLong(a)));
+        for (int i = 0; i < Math.min(10, ids.size()); i++)
+            msg(p, "&e#" + (i + 1) + " &f" + Bukkit.getOfflinePlayer(UUID.fromString(ids.get(i))).getName() + " &6" + sec.getLong(ids.get(i)));
     }
 
     // ---------- economy ----------
@@ -220,7 +336,7 @@ public class Survival implements Listener {
                 .open(p);
     }
 
-    private void buy(Player p, Shop.Entry e) {
+    void buy(Player p, Shop.Entry e) {
         if (!in(p)) return;
         if (money(p.getUniqueId()) < e.price) { msg(p, "&cNot enough coins."); return; }
         money(p.getUniqueId(), -e.price);
@@ -290,53 +406,5 @@ public class Survival implements Listener {
         if (page > 0) m.set(45, item(Material.ARROW, "&ePrevious"), e -> auctions(p, page - 1));
         if (keys.size() > (page + 1) * 45) m.set(53, item(Material.ARROW, "&eNext"), e -> auctions(p, page + 1));
         m.open(p);
-    }
-
-    // ---------- reward shulker (all shulkers share one reward list) ----------
-    @SuppressWarnings("unchecked")
-    private List<ItemStack> rewards() { return new ArrayList<>((List<ItemStack>) (List<?>) mm.data.getList("sv.crate.items", new ArrayList<>())); }
-
-    void editCrate(Player p) {
-        List<ItemStack> items = rewards();
-        Menu m = new Menu("Shulker: click your item to add", 6);
-        for (int i = 0; i < Math.min(45, items.size()); i++) {
-            int n = i;
-            m.set(i, items.get(i), e -> { items.remove(n); mm.data.set("sv.crate.items", items); mm.save(); editCrate(p); });
-        }
-        m.set(49, item(Material.CLOCK, "&eCooldown: " + mm.data.getInt("sv.crate.hours", 24) + "h", "&7Click to change. Click a reward to remove it."),
-                e -> mm.ask(p, "Cooldown in hours?", t -> {
-                    mm.data.set("sv.crate.hours", (int) Math.max(1, Math.min(8760, number(t))));
-                    mm.save();
-                    editCrate(p);
-                }));
-        m.onOwnItem = s -> {
-            if (items.size() >= 45) return;
-            items.add(s); mm.data.set("sv.crate.items", items); mm.save(); editCrate(p);
-        };
-        m.open(p);
-    }
-
-    void openCrate(Player p) {
-        if (!in(p)) return;
-        List<ItemStack> items = rewards();
-        if (items.isEmpty()) { msg(p, "This shulker is empty."); return; }
-        String key = "sv.crate.used." + p.getUniqueId();
-        long left = mm.data.getLong(key) + mm.data.getInt("sv.crate.hours", 24) * 3_600_000L - System.currentTimeMillis();
-        if (left > 0) { msg(p, "Come back in " + (left / 60_000 + 1) + " minutes."); return; }
-        mm.data.set(key, System.currentTimeMillis());
-        mm.save();
-        give(p, items.get(new Random().nextInt(items.size())).clone());
-        p.playSound(p.getLocation(), "block.shulker_box.open", 1, 1);
-        msg(p, "&dYou got a reward!");
-    }
-
-    private void animate() {
-        if (world() == null || world().getPlayers().isEmpty()) return;
-        open = !open;
-        for (Shulker s : world().getEntitiesByClass(Shulker.class)) {
-            if (!"shulker".equals(mm.botType(s)) || !s.getScoreboardTags().contains("mm_animated")) continue;
-            try { s.setPeek(open ? 1f : 0f); } catch (NoSuchMethodError ignored) { } // old servers: particles only
-            world().spawnParticle(Particle.END_ROD, s.getLocation().add(0, 1.2, 0), 8, 0.4, 0.3, 0.4, 0.01);
-        }
     }
 }
