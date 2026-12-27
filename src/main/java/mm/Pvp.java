@@ -65,7 +65,7 @@ public class Pvp implements Listener {
         return h;
     }
 
-    private int stat(UUID id, String s) { return mm.data.getInt("stats." + id + "." + s); }
+    int stat(UUID id, String s) { return mm.data.getInt("stats." + id + "." + s); }
     private void bump(UUID id, String s) { mm.data.set("stats." + id + "." + s, stat(id, s) + 1); mm.save(); }
 
     private void mainMenu(Player p) {
@@ -77,7 +77,7 @@ public class Pvp implements Listener {
         m.open(p);
     }
 
-    private void profile(Player p) {
+    void profile(Player p) {
         UUID id = p.getUniqueId();
         new Menu("Profile", 1).set(4, head(p, "&a" + p.getName()), null)
                 .set(2, item(Material.DIAMOND_SWORD, "&cPvP", "&7Kills: " + stat(id, "kills"), "&7Deaths: " + stat(id, "deaths"), "&7Duel wins: " + stat(id, "wins")), null)
@@ -246,7 +246,7 @@ public class Pvp implements Listener {
     @EventHandler public void join(PlayerJoinEvent e) {
         Player p = e.getPlayer();
         String w = p.getWorld().getName();
-        if (mm.lobby() == null || w.equals(mm.data.getString("sv.world"))) return;
+        if (mm.lobby() == null || w.equals(mm.data.getString("sv.world")) || w.equals(mm.data.getString("sv.lobbyworld"))) return;
         p.teleport(mm.lobby());
         hubItems(p);
     }
